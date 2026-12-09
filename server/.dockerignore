@@ -1,0 +1,8 @@
+node_modules
+npm-debug.log*
+*.log
+logfile
+p.txt
+.env
+.env.*
+coverage

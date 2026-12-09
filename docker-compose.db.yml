@@ -1,0 +1,126 @@
+services:
+  db:
+    build:
+      context: docker/postgres
+      dockerfile: Dockerfile
+    image: finance-tracker-postgres:18.4
+    container_name: finance-tracker-local-db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: finance_tracker
+      POSTGRES_USER: finance_bootstrap
+      POSTGRES_PASSWORD: ${POSTGRES_BOOTSTRAP_PASSWORD:?Set POSTGRES_BOOTSTRAP_PASSWORD in .env.docker.local}
+      POSTGRES_INITDB_ARGS: --auth-host=scram-sha-256 --auth-local=scram-sha-256
+      FINANCE_OWNER_PASSWORD: ${FINANCE_OWNER_PASSWORD:?Set FINANCE_OWNER_PASSWORD in .env.docker.local}
+      FINANCE_APP_PASSWORD: ${FINANCE_APP_PASSWORD:?Set FINANCE_APP_PASSWORD in .env.docker.local}
+    ports:
+      - "127.0.0.1:55432:5432"
+    volumes:
+      - finance_tracker_pgdata:/var/lib/postgresql
+      - ./docker/postgres/pg_hba.conf:/etc/postgresql/pg_hba.conf:ro
+      - ./docker/postgres/init/01-roles.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
+      - finance_tracker_pgcert:/run/postgres-ca
+    command:
+      - postgres
+      - -c
+      - hba_file=/etc/postgresql/pg_hba.conf
+      - -c
+      - ssl=on
+      - -c
+      - ssl_cert_file=/var/lib/postgresql/server.crt
+      - -c
+      - ssl_key_file=/var/lib/postgresql/server.key
+      - -c
+      - password_encryption=scram-sha-256
+      - -c
+      - statement_timeout=15s
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U finance_owner -d finance_tracker"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - data_net
+
+  server:
+    build:
+      context: ./server
+      dockerfile: Dockerfile
+    image: finance-tracker-server:local
+    container_name: finance-tracker-local-server
+    restart: unless-stopped
+    env_file:
+      - ./server/.env
+    environment:
+      PORT: "4000"
+      NODE_ENV: production
+      CLIENT_ORIGIN: ${CLIENT_ORIGIN:-http://localhost:5173}
+      TRUST_CLOUDFLARE_IP: ${TRUST_CLOUDFLARE_IP:-false}
+      DATABASE_URL: postgresql://finance_app:${FINANCE_APP_PASSWORD:?Set FINANCE_APP_PASSWORD in .env.docker.local}@db:5432/finance_tracker?uselibpqcompat=true&sslmode=verify-full&sslrootcert=/run/postgres-ca/ca.crt
+      MIGRATION_DATABASE_URL: postgresql://finance_owner:${FINANCE_OWNER_PASSWORD:?Set FINANCE_OWNER_PASSWORD in .env.docker.local}@db:5432/finance_tracker?uselibpqcompat=true&sslmode=verify-full&sslrootcert=/run/postgres-ca/ca.crt
+    command: ["sh", "-c", "npm run migrate && exec npm start"]
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:4000:4000"
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:4000/').then(r => process.exit(r.status < 500 ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 20s
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - finance_tracker_pgcert:/run/postgres-ca:ro
+    networks:
+      - app_net
+      - data_net
+      - egress_net
+
+  client:
+    build:
+      context: ./client
+      dockerfile: Dockerfile
+    image: finance-tracker-client:local
+    container_name: finance-tracker-local-client
+    restart: unless-stopped
+    depends_on:
+      server:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5173:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1"]
+      interval: 10s
+      timeout: 3s
+      retries: 6
+      start_period: 5s
+    security_opt:
+      - no-new-privileges:true
+    networks:
+      - app_net
+      - edge_net
+
+networks:
+  data_net:
+    internal: true
+  app_net:
+    internal: true
+  edge_net:
+    internal: true
+  egress_net:
+
+volumes:
+  finance_tracker_pgcert:
+    name: finance_tracker_pgcert
+  finance_tracker_pgdata:
+    name: finance_tracker_local_pgdata

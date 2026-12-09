@@ -1,0 +1,10 @@
+server/.env
+server/p.txt
+server/logfile
+.serena/
+.env.docker.local
+server/node_modules/
+client/node_modules/
+client/dist/
+.cloudflare/
+.env.docker.local
